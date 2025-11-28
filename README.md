@@ -16,7 +16,19 @@ A Retrieval-Augmented Generation (RAG) chatbot for answering clinical IVF questi
     pip install -r requirements.txt
     ```
 
-2.  **Prepare Data**:
+2.  **Environment Configuration**:
+    Create a `.env` file in the root directory:
+    ```ini
+    # Primary Model (Google Gemini)
+    GEMINI_API_KEY=your_gemini_api_key_here
+    GEMINI_MODEL=gemini-2.0-flash
+
+    # Optional: OpenAI (Secondary/Fallback)
+    # OPENAI_API_KEY=sk-...
+    # OPENAI_MODEL=gpt-4o-mini
+    ```
+
+3.  **Prepare Data**:
     Place your raw JSON/JSONL files in `data/raw/`.
     Then run the pipeline:
     ```bash

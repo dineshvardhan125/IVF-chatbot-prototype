@@ -1,9 +1,14 @@
 import os
 from pathlib import Path
+from dotenv import load_dotenv
+
+# Base Paths
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
 
 class Settings:
     # Base Paths
-    BASE_DIR = Path(__file__).resolve().parent.parent
+    BASE_DIR = BASE_DIR
     DATA_DIR = BASE_DIR / "data"
     RAW_DIR = DATA_DIR / "raw"
     PROCESSED_DIR = DATA_DIR / "processed"
@@ -40,5 +45,9 @@ class Settings:
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
     USE_OPENAI = bool(OPENAI_API_KEY)
     OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+    USE_GEMINI = bool(GEMINI_API_KEY)
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 
 settings = Settings()

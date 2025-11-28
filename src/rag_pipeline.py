@@ -33,6 +33,12 @@ try:
 except ImportError:
     openai = None
 
+# Gemini
+try:
+    import google.generativeai as genai
+except ImportError:
+    genai = None
+
 class RAGService:
     def __init__(self):
         self.embed_model = None
@@ -47,6 +53,17 @@ class RAGService:
             return
 
         logger.info("Initializing RAG Service...")
+        logger.info(f"USE_GEMINI: {settings.USE_GEMINI}")
+        logger.info(f"USE_OPENAI: {settings.USE_OPENAI}")
+        
+        if settings.USE_GEMINI:
+            logger.info(f"Primary Model: Gemini ({settings.GEMINI_MODEL})")
+            if genai:
+                genai.configure(api_key=settings.GEMINI_API_KEY)
+        elif settings.USE_OPENAI:
+             logger.info(f"Primary Model: OpenAI ({settings.OPENAI_MODEL})")
+        else:
+             logger.info(f"Primary Model: HuggingFace ({settings.HF_MODEL_NAME})")
         
         # Load Embedding Model
         from sentence_transformers import SentenceTransformer
@@ -167,10 +184,24 @@ class RAGService:
         return out
 
     def generate_answer(self, prompt: str) -> str:
+        # Try Gemini first
+        if settings.USE_GEMINI and genai:
+            try:
+                model = genai.GenerativeModel(settings.GEMINI_MODEL)
+                # Gemini doesn't use system messages in the same way, usually just part of the prompt
+                # But we can use the prompt as is since it contains instructions
+                resp = model.generate_content(prompt)
+                return resp.text.strip()
+            except Exception as e:
+                logger.error(f"Gemini generation failed: {e}")
+                # Fall through to OpenAI
+
+        # Try OpenAI next
         if settings.USE_OPENAI and openai:
             try:
-                openai.api_key = settings.OPENAI_API_KEY
-                resp = openai.ChatCompletion.create(
+                # Initialize client (v1+ style)
+                client = openai.OpenAI(api_key=settings.OPENAI_API_KEY)
+                resp = client.chat.completions.create(
                     model=settings.OPENAI_MODEL,
                     messages=[
                         {"role": "system", "content": "You are a concise clinical information assistant."},
@@ -179,17 +210,21 @@ class RAGService:
                     temperature=0.0,
                     max_tokens=200
                 )
-                return resp["choices"][0]["message"]["content"].strip()
+                # Access response attributes (v1+ style)
+                return resp.choices[0].message.content.strip()
             except Exception as e:
                 logger.error(f"OpenAI generation failed: {e}")
-                # Fallback to HF if available
-                if self.hf_gen:
-                    return self._generate_hf(prompt)
-                return "Error generating answer."
-        elif self.hf_gen:
+                # Fall through to HF fallback
+
+        # Fallback to HF if available
+        if HF_AVAILABLE and self.hf_gen is None:
+            logger.info(f"Loading HF model for fallback: {settings.HF_MODEL_NAME}")
+            self.hf_gen = pipeline("text2text-generation", model=settings.HF_MODEL_NAME, device=-1)
+        
+        if self.hf_gen:
             return self._generate_hf(prompt)
-        else:
-            return "No generation model available."
+            
+        return "No generation model available."
 
     def _generate_hf(self, prompt: str) -> str:
         if not self.hf_gen:
@@ -207,37 +242,38 @@ class RAGService:
                 "latency_s": 0.0
             }
 
-        # Chit-Chat check
-        chitchat_response = self.check_chitchat(query)
-        if chitchat_response:
-            return {
-                "query": query,
-                "answer": chitchat_response,
-                "retrieved": [],
-                "latency_s": 0.0
-            }
+        # Chit-Chat check removed (handled by LLM fallback)
 
         t0 = time.time()
         retrieved = self.retrieve(query, topk=topk)
         
-        if not retrieved:
+        # Determine if we have valid context
+        has_context = False
+        if retrieved and retrieved[0]["score"] >= settings.CONFIDENCE_THRESHOLD:
+            has_context = True
+
+        if not has_context:
+            # Fallback / Chit-Chat Prompt
+            # We let the LLM handle greetings or general questions, but refuse medical queries without context.
+            prompt = f"""You are a helpful IVF clinical assistant.
+User Query: {query}
+
+Instructions:
+- If this is a greeting (e.g. "hi", "hello") or casual conversation, reply politely.
+- If this is a question about your identity, explain you are an AI assistant for IVF information.
+- If this is a medical or clinical question, politely state that you do not have enough information in your reference documents to answer it.
+- Do NOT hallucinate or make up medical information.
+"""
+            answer = self.generate_answer(prompt)
+            
             return {
-                "query": query, 
-                "answer": "I don't know — please consult clinic staff.", 
-                "retrieved": [], 
+                "query": query,
+                "answer": answer,
+                "retrieved": retrieved if retrieved else [],
                 "latency_s": time.time() - t0
             }
 
-        # Confidence check
-        if retrieved and retrieved[0]["score"] < settings.CONFIDENCE_THRESHOLD:
-            return {
-                "query": query, 
-                "answer": "I don't know — please consult clinic staff (low confidence).", 
-                "retrieved": retrieved, 
-                "latency_s": time.time() - t0
-            }
-
-        # Build Prompt
+        # Build RAG Prompt (High Confidence)
         passages = []
         used_ids = []
         total_chars = 0
